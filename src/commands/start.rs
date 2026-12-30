@@ -4,7 +4,7 @@ use crate::dathost::DathostClient;
 use crate::utils::clear_queue;
 use crate::{
     utils::{get_api_client, list_teams, reset_draft, user_in_queue, Stats},
-    Context, State,
+    Config, Context, Draft, State,
 };
 use anyhow::{anyhow, Result};
 use poise::{
@@ -876,11 +876,92 @@ async fn handle_autodraft(
     Ok(())
 }
 
+fn resolve_team_names(draft: &Draft, team_names: &HashMap<u64, String>) -> (String, String) {
+    let captain_a = draft.captain_a.as_ref().unwrap();
+    let captain_b = draft.captain_b.as_ref().unwrap();
+    let default_team_a_name = format!("Team {}", captain_a.name);
+    let default_team_b_name = format!("Team {}", captain_b.name);
+    let team_a_name = team_names
+        .get(captain_a.id.as_u64())
+        .cloned()
+        .unwrap_or(default_team_a_name);
+    let team_b_name = team_names
+        .get(captain_b.id.as_u64())
+        .cloned()
+        .unwrap_or(default_team_b_name);
+    (team_a_name, team_b_name)
+}
+
+/// Returns `(ct_team_name, t_team_name)` based on captain B's starting side pick.
+fn resolve_starting_sides(draft: &Draft, team_names: &HashMap<u64, String>) -> (String, String) {
+    let (team_a_name, team_b_name) = resolve_team_names(draft, team_names);
+    if draft.team_b_start_side == "t" {
+        (team_a_name, team_b_name)
+    } else {
+        (team_b_name, team_a_name)
+    }
+}
+
+fn format_local_setup_summary(
+    draft: &Draft,
+    team_names: &HashMap<u64, String>,
+    post_setup_msg: Option<&str>,
+) -> String {
+    let (ct_team, t_team) = resolve_starting_sides(draft, team_names);
+    let mut msg = MessageBuilder::new();
+    msg.push_line(list_teams(draft, team_names))
+        .push_line(format!("Map: `{}`", &draft.selected_map))
+        .push_line(format!(
+            "**Starting Sides:** {} (CT) vs {} (T)",
+            ct_team, t_team
+        ));
+    if let Some(post_msg) = post_setup_msg {
+        if !post_msg.trim().is_empty() {
+            msg.push_line("").push_line(post_msg);
+        }
+    }
+    msg.build()
+}
+
+async fn move_teams_to_channels(context: &Context<'_>, config: &Config, draft: &Draft) {
+    if config.discord.team_a_channel_id.is_none() && config.discord.team_b_channel_id.is_none() {
+        return;
+    }
+    let Some(guild) = context.partial_guild().await else {
+        return;
+    };
+    for (channel_id, team) in [
+        (config.discord.team_a_channel_id, &draft.team_a),
+        (config.discord.team_b_channel_id, &draft.team_b),
+    ] {
+        if let Some(channel_id) = channel_id {
+            for user in team {
+                if let Err(why) = guild.move_member(&context, user.id, channel_id).await {
+                    println!("Cannot move user: {:?}", why);
+                }
+            }
+        }
+    }
+}
+
 async fn start_server(context: &Context<'_>) -> Result<()> {
+    let draft = context.data().draft.lock().await.clone();
+    let team_names = context.data().team_names.lock().await.clone();
+    let config = &context.data().config;
+
+    let Some(dathost_config) = config.dathost_config() else {
+        let summary =
+            format_local_setup_summary(&draft, &team_names, config.post_setup_msg.as_deref());
+        context.send(|m| m.content(summary)).await?;
+        move_teams_to_channels(context, config, &draft).await;
+        reset_draft(context).await?;
+        clear_queue(context).await?;
+        return Ok(());
+    };
+
     println!("Launching server...");
     let response = MessageBuilder::new().push("Starting server...").build();
     let msg = context.send(|m| m.content(response)).await?;
-    let draft = context.data().draft.lock().await.clone();
     let steam_ids = context.data().steam_id_cache.lock().await.clone();
     let team_a_players: Vec<Player> = draft
         .team_a
@@ -910,31 +991,14 @@ async fn start_server(context: &Context<'_>) -> Result<()> {
         .collect();
     let players: Vec<Player> = team_a_players.into_iter().chain(team_b_players).collect();
 
-    let config = &context.data().config;
-    let server_id = &config.dathost.server_id;
-    let match_end_url = config.dathost.match_end_url.clone();
+    let server_id = &dathost_config.server_id;
+    let match_end_url = dathost_config.match_end_url.clone();
     let authorization_header = match config.scrimbot_api_config.clone() {
         None => "".to_string(),
         Some(c) => format!("TOKEN {}", c.scrimbot_api_token),
     };
 
-    let default_team_a_name = &format!("Team {}", &draft.captain_a.as_ref().unwrap().name);
-    let default_team_b_name = &format!("Team {}", &draft.captain_b.as_ref().unwrap().name);
-    let team_names = context.data().team_names.lock().await.clone();
-    let team_a_name = team_names
-        .get(draft.captain_a.as_ref().unwrap().id.as_u64())
-        .unwrap_or(default_team_a_name);
-    let team_b_name = team_names
-        .get(draft.captain_b.as_ref().unwrap().id.as_u64())
-        .unwrap_or(default_team_b_name);
-    let team1_name = match draft.team_b_start_side == "t" {
-        true => team_a_name.clone(),
-        false => team_b_name.clone(),
-    };
-    let team2_name = match draft.team_b_start_side == "ct" {
-        true => team_a_name.clone(),
-        false => team_b_name.clone(),
-    };
+    let (team1_name, team2_name) = resolve_starting_sides(&draft, &team_names);
     let body = &StartMatch {
         game_server_id: server_id.clone(),
         team1: MatchTeam { name: team1_name },
@@ -956,7 +1020,7 @@ async fn start_server(context: &Context<'_>) -> Result<()> {
         "{}",
         serde_json::to_string(&body).unwrap_or("cannot deserialize body".to_string())
     );
-    let client = DathostClient::new(&config).await?;
+    let client = DathostClient::new(dathost_config).await?;
     let resp = client.start_match(body).await?;
     println!("Start match response code - {}", &resp.status());
 
@@ -970,7 +1034,7 @@ async fn start_server(context: &Context<'_>) -> Result<()> {
         .await?;
         return Ok(());
     }
-    let server = client.get_server(&config.dathost.server_id).await?;
+    let server = client.get_server(&dathost_config.server_id).await?;
     let host_name = match server.custom_domain {
         Some(s) => {
             if s.is_empty() {
@@ -1013,27 +1077,7 @@ async fn start_server(context: &Context<'_>) -> Result<()> {
     .await?;
 
     let draft = context.data().draft.lock().await.clone();
-    let guild = context.partial_guild().await.unwrap();
-    if let Some(team_a_channel_id) = config.discord.team_a_channel_id {
-        for user in &draft.team_a {
-            if let Err(why) = guild
-                .move_member(&context, user.id, team_a_channel_id)
-                .await
-            {
-                println!("Cannot move user: {:?}", why);
-            }
-        }
-    }
-    if let Some(team_b_channel_id) = config.discord.team_b_channel_id {
-        for user in &draft.team_b {
-            if let Err(why) = guild
-                .move_member(&context, user.id, team_b_channel_id)
-                .await
-            {
-                println!("Cannot move user: {:?}", why);
-            }
-        }
-    }
+    move_teams_to_channels(context, config, &draft).await;
 
     reset_draft(context).await?;
     clear_queue(context).await?;
@@ -1084,4 +1128,71 @@ pub fn create_server_conn_button_row(show_cmds: bool) -> CreateActionRow {
         ar.add_button(console_button);
     }
     ar
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serenity::model::id::UserId;
+
+    fn make_user(id: u64, name: &str) -> User {
+        let mut user = User::default();
+        user.id = UserId(id);
+        user.name = name.to_string();
+        user
+    }
+
+    fn make_draft(side_b_pick: &str) -> Draft {
+        let cap_a = make_user(1, "alice");
+        let cap_b = make_user(2, "bob");
+        Draft {
+            captain_a: Some(cap_a.clone()),
+            captain_b: Some(cap_b.clone()),
+            team_a: vec![cap_a, make_user(3, "carol")],
+            team_b: vec![cap_b, make_user(4, "dave")],
+            team_b_start_side: side_b_pick.to_string(),
+            current_picker: None,
+            map_votes: HashMap::new(),
+            selected_map: "de_mirage".to_string(),
+        }
+    }
+
+    #[test]
+    fn resolve_starting_sides_handles_both_picks_and_custom_names() {
+        let draft_b_t = make_draft("t");
+        let team_names = HashMap::new();
+        assert_eq!(
+            resolve_starting_sides(&draft_b_t, &team_names),
+            ("Team alice".to_string(), "Team bob".to_string())
+        );
+
+        let draft_b_ct = make_draft("ct");
+        let mut custom_names = HashMap::new();
+        custom_names.insert(1, "Alpha".to_string());
+        custom_names.insert(2, "Bravo".to_string());
+        assert_eq!(
+            resolve_starting_sides(&draft_b_ct, &custom_names),
+            ("Bravo".to_string(), "Alpha".to_string())
+        );
+    }
+
+    #[test]
+    fn format_local_setup_summary_includes_teams_map_sides_and_post_msg() {
+        let draft = make_draft("ct");
+        let mut custom_names = HashMap::new();
+        custom_names.insert(1, "Alpha".to_string());
+        let summary =
+            format_local_setup_summary(&draft, &custom_names, Some("connect 192.168.1.10:27015"));
+
+        assert!(summary.contains("**Team Alpha:**"));
+        assert!(summary.contains("- @alice"));
+        assert!(summary.contains("**Team bob:**"));
+        assert!(summary.contains("- @dave"));
+        assert!(summary.contains("Map: `de_mirage`"));
+        assert!(summary.contains("**Starting Sides:** Team bob (CT) vs Alpha (T)"));
+        assert!(summary.contains("connect 192.168.1.10:27015"));
+
+        let without_post_msg = format_local_setup_summary(&draft, &custom_names, Some("   "));
+        assert!(!without_post_msg.contains("connect 192.168.1.10"));
+    }
 }

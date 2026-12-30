@@ -21,11 +21,19 @@ mod utils;
 
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Config {
-    dathost: DathostConfig,
+    #[serde(default)]
+    dathost: Option<DathostConfig>,
     discord: DiscordConfig,
     post_setup_msg: Option<String>,
     autoclear_hour: Option<u32>,
     scrimbot_api_config: Option<ScrimbotApiConfig>,
+}
+
+impl Config {
+    /// Returns the DatHost configuration if it is present and enabled.
+    pub fn dathost_config(&self) -> Option<&DathostConfig> {
+        self.dathost.as_ref().filter(|dh| dh.is_enabled())
+    }
 }
 
 #[derive(Serialize, Deserialize, Clone)]
@@ -34,12 +42,29 @@ pub struct ScrimbotApiConfig {
     scrimbot_api_token: String,
 }
 
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct DathostConfig {
+    #[serde(default)]
+    enabled: Option<bool>,
+    #[serde(default)]
     username: String,
+    #[serde(default)]
     password: String,
     match_end_url: Option<String>,
+    #[serde(default)]
     server_id: String,
+}
+
+impl DathostConfig {
+    /// Returns true unless explicitly disabled or missing required credentials.
+    pub fn is_enabled(&self) -> bool {
+        if self.enabled == Some(false) {
+            return false;
+        }
+        !self.username.trim().is_empty()
+            && !self.password.trim().is_empty()
+            && !self.server_id.trim().is_empty()
+    }
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -262,5 +287,70 @@ async fn read_queue_msgs() -> Result<HashMap<u64, String>, serde_json::Error> {
         Ok(json)
     } else {
         Ok(HashMap::new())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const BASE_DISCORD_YAML: &str = "
+discord:
+  token: \"test-token\"
+  admin_role_id: 123456
+";
+
+    #[test]
+    fn config_without_dathost_deserializes() {
+        let config: Config =
+            serde_yaml::from_str(BASE_DISCORD_YAML).expect("config without dathost should deserialize");
+        assert_eq!(config.discord.token, "test-token");
+        assert!(config.dathost.is_none());
+        assert!(config.dathost_config().is_none());
+    }
+
+    #[test]
+    fn config_with_disabled_dathost_returns_none() {
+        let yaml = format!(
+            "{}\ndathost:\n  enabled: false\n",
+            BASE_DISCORD_YAML.trim_end()
+        );
+        let config: Config =
+            serde_yaml::from_str(&yaml).expect("config with disabled dathost should deserialize");
+        assert!(config.dathost.is_some());
+        assert!(config.dathost_config().is_none());
+
+        let yaml_with_creds = format!(
+            "{}\ndathost:\n  enabled: false\n  username: u\n  password: p\n  server_id: srv1\n",
+            BASE_DISCORD_YAML.trim_end()
+        );
+        let config_with_creds: Config = serde_yaml::from_str(&yaml_with_creds).unwrap();
+        assert!(config_with_creds.dathost_config().is_none());
+    }
+
+    #[test]
+    fn config_with_blank_dathost_fields_disables_dathost() {
+        let yaml = format!(
+            "{}\ndathost:\n  username: \"\"\n  password: \"\"\n  server_id: \"\"\n",
+            BASE_DISCORD_YAML.trim_end()
+        );
+        let config: Config = serde_yaml::from_str(&yaml).unwrap();
+        assert!(config.dathost_config().is_none());
+    }
+
+    #[test]
+    fn config_with_valid_dathost_returns_some() {
+        let yaml = format!(
+            "{}\ndathost:\n  username: user\n  password: secret\n  server_id: srv123\n  match_end_url: https://example.com/end\n",
+            BASE_DISCORD_YAML.trim_end()
+        );
+        let config: Config = serde_yaml::from_str(&yaml).unwrap();
+        let dh = config
+            .dathost_config()
+            .expect("valid dathost config should be enabled");
+        assert_eq!(dh.username, "user");
+        assert_eq!(dh.password, "secret");
+        assert_eq!(dh.server_id, "srv123");
+        assert_eq!(dh.match_end_url.as_deref(), Some("https://example.com/end"));
     }
 }
