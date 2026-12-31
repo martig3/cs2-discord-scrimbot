@@ -23,6 +23,8 @@ mod utils;
 pub struct Config {
     #[serde(default)]
     dathost: Option<DathostConfig>,
+    #[serde(default)]
+    local: Option<LocalConfig>,
     discord: DiscordConfig,
     post_setup_msg: Option<String>,
     autoclear_hour: Option<u32>,
@@ -34,6 +36,20 @@ impl Config {
     pub fn dathost_config(&self) -> Option<&DathostConfig> {
         self.dathost.as_ref().filter(|dh| dh.is_enabled())
     }
+
+    /// Returns the configured local server URL if present and non-empty.
+    pub fn local_server_url(&self) -> Option<&str> {
+        self.local
+            .as_ref()
+            .map(|local| local.server_url.trim())
+            .filter(|url| !url.is_empty())
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct LocalConfig {
+    #[serde(default)]
+    pub server_url: String,
 }
 
 #[derive(Serialize, Deserialize, Clone)]
@@ -352,5 +368,22 @@ discord:
         assert_eq!(dh.password, "secret");
         assert_eq!(dh.server_id, "srv123");
         assert_eq!(dh.match_end_url.as_deref(), Some("https://example.com/end"));
+    }
+
+    #[test]
+    fn config_with_local_server_url_deserializes() {
+        let yaml = format!(
+            "{}\nlocal:\n  server_url: \"192.168.1.10:27015\"\n",
+            BASE_DISCORD_YAML.trim_end()
+        );
+        let config: Config = serde_yaml::from_str(&yaml).unwrap();
+        assert_eq!(config.local_server_url(), Some("192.168.1.10:27015"));
+
+        let blank_yaml = format!(
+            "{}\nlocal:\n  server_url: \"   \"\n",
+            BASE_DISCORD_YAML.trim_end()
+        );
+        let blank_config: Config = serde_yaml::from_str(&blank_yaml).unwrap();
+        assert_eq!(blank_config.local_server_url(), None);
     }
 }

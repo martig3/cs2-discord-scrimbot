@@ -902,9 +902,10 @@ fn resolve_starting_sides(draft: &Draft, team_names: &HashMap<u64, String>) -> (
     }
 }
 
-fn format_local_setup_summary(
+fn format_setup_summary(
     draft: &Draft,
     team_names: &HashMap<u64, String>,
+    server_url: Option<&str>,
     post_setup_msg: Option<&str>,
 ) -> String {
     let (ct_team, t_team) = resolve_starting_sides(draft, team_names);
@@ -915,10 +916,11 @@ fn format_local_setup_summary(
             "**Starting Sides:** {} (CT) vs {} (T)",
             ct_team, t_team
         ));
-    if let Some(post_msg) = post_setup_msg {
-        if !post_msg.trim().is_empty() {
-            msg.push_line("").push_line(post_msg);
-        }
+    if let Some(url) = server_url.map(str::trim).filter(|s| !s.is_empty()) {
+        msg.push_line(format!("**Connect:** ||`connect {}`||", url));
+    }
+    if let Some(post_msg) = post_setup_msg.map(str::trim).filter(|s| !s.is_empty()) {
+        msg.push_line("").push_line(post_msg);
     }
     msg.build()
 }
@@ -950,8 +952,12 @@ async fn start_server(context: &Context<'_>) -> Result<()> {
     let config = &context.data().config;
 
     let Some(dathost_config) = config.dathost_config() else {
-        let summary =
-            format_local_setup_summary(&draft, &team_names, config.post_setup_msg.as_deref());
+        let summary = format_setup_summary(
+            &draft,
+            &team_names,
+            config.local_server_url(),
+            config.post_setup_msg.as_deref(),
+        );
         context.send(|m| m.content(summary)).await?;
         move_teams_to_channels(context, config, &draft).await;
         reset_draft(context).await?;
@@ -1065,11 +1071,12 @@ async fn start_server(context: &Context<'_>) -> Result<()> {
     //     .await?
     //     .text()
     //     .await?;
-    let eos = MessageBuilder::new()
-        .push_line(list_teams(&draft, &team_names))
-        .push_line(format!("Map: `{}`\n", &draft.selected_map))
-        .push_line(format!("**Connect:** ||`connect {}`||", &game_url))
-        .build();
+    let eos = format_setup_summary(
+        &draft,
+        &team_names,
+        Some(game_url.as_str()),
+        config.post_setup_msg.as_deref(),
+    );
     msg.edit(context.clone(), |m| {
         m.content(eos)
             .components(|c| c.add_action_row(create_server_conn_button_row(true)))
@@ -1177,12 +1184,16 @@ mod tests {
     }
 
     #[test]
-    fn format_local_setup_summary_includes_teams_map_sides_and_post_msg() {
+    fn format_setup_summary_includes_teams_map_sides_connect_and_post_msg() {
         let draft = make_draft("ct");
         let mut custom_names = HashMap::new();
         custom_names.insert(1, "Alpha".to_string());
-        let summary =
-            format_local_setup_summary(&draft, &custom_names, Some("connect 192.168.1.10:27015"));
+        let summary = format_setup_summary(
+            &draft,
+            &custom_names,
+            Some("192.168.1.10:27015"),
+            Some("GLHF!"),
+        );
 
         assert!(summary.contains("**Team Alpha:**"));
         assert!(summary.contains("- @alice"));
@@ -1190,9 +1201,11 @@ mod tests {
         assert!(summary.contains("- @dave"));
         assert!(summary.contains("Map: `de_mirage`"));
         assert!(summary.contains("**Starting Sides:** Team bob (CT) vs Alpha (T)"));
-        assert!(summary.contains("connect 192.168.1.10:27015"));
+        assert!(summary.contains("**Connect:** ||`connect 192.168.1.10:27015`||"));
+        assert!(summary.contains("GLHF!"));
 
-        let without_post_msg = format_local_setup_summary(&draft, &custom_names, Some("   "));
-        assert!(!without_post_msg.contains("connect 192.168.1.10"));
+        let without_optional = format_setup_summary(&draft, &custom_names, Some("   "), Some("   "));
+        assert!(!without_optional.contains("**Connect:**"));
+        assert!(!without_optional.contains("GLHF!"));
     }
 }
