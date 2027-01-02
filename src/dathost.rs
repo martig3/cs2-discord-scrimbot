@@ -1,5 +1,5 @@
 use crate::commands::start::{ServerInfoResponse, StartMatch};
-use crate::Config;
+use crate::DathostConfig;
 use base64::engine::general_purpose;
 use base64::Engine;
 use reqwest::{Client, Response, Result};
@@ -9,13 +9,13 @@ use std::time::Duration;
 pub struct DathostClient(Client);
 
 impl DathostClient {
-    pub async fn new(config: &Config) -> Result<Self> {
+    pub async fn new(dathost: &DathostConfig) -> Result<Self> {
         let mut headers = reqwest::header::HeaderMap::with_capacity(1);
         headers.insert(
             reqwest::header::AUTHORIZATION,
             reqwest::header::HeaderValue::from_str(&{
-                let username = config.dathost.username.clone();
-                let password = config.dathost.password.clone();
+                let username = dathost.username.clone();
+                let password = dathost.password.clone();
                 format!(
                     "Basic {}",
                     general_purpose::STANDARD
@@ -49,5 +49,23 @@ impl DathostClient {
             .json(&body)
             .send()
             .await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn client_initializes_from_dathost_config() {
+        let dathost = DathostConfig {
+            enabled: Some(true),
+            username: "user".to_string(),
+            password: "password".to_string(),
+            match_end_url: None,
+            server_id: "srv1".to_string(),
+        };
+        let client = DathostClient::new(&dathost).await;
+        assert!(client.is_ok());
     }
 }

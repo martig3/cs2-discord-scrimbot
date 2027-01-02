@@ -27,7 +27,10 @@ Run your platform executable with the following `config/config.yaml` file:
 ```yaml
 autoclear_hour: <0-24> -- optional
 post_setup_msg: GLHF! -- optional
-dathost:
+local: -- optional (used when DatHost is omitted or disabled)
+  server_url: 192.168.1.10:27015
+dathost: -- optional (omit or set enabled: false to run without DatHost.net)
+  enabled: true -- optional (defaults to true when credentials are set)
   username: dathost username
   password: dathost password
   server_id: dathost server id

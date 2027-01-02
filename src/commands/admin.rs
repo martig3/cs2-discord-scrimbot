@@ -44,8 +44,14 @@ pub(crate) async fn server(_context: Context<'_>) -> Result<()> {
 )]
 pub(crate) async fn info(context: Context<'_>) -> Result<()> {
     let config = &context.data().config;
-    let dathost_client = DathostClient::new(config).await?;
-    let server = dathost_client.get_server(&config.dathost.server_id).await?;
+    let Some(dathost_config) = config.dathost_config() else {
+        context
+            .say("The DatHost integration has not been configured or is disabled")
+            .await?;
+        return Ok(());
+    };
+    let dathost_client = DathostClient::new(dathost_config).await?;
+    let server = dathost_client.get_server(&dathost_config.server_id).await?;
     context.say(format!("{:#?}", server).to_string()).await?;
     Ok(())
 }
