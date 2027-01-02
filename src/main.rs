@@ -32,7 +32,7 @@ pub struct Config {
 }
 
 impl Config {
-    /// Returns the DatHost configuration if it is present and enabled.
+    /// Returns the DatHost configuration if it is present and complete.
     pub fn dathost_config(&self) -> Option<&DathostConfig> {
         self.dathost.as_ref().filter(|dh| dh.is_enabled())
     }
@@ -61,8 +61,6 @@ pub struct ScrimbotApiConfig {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct DathostConfig {
     #[serde(default)]
-    enabled: Option<bool>,
-    #[serde(default)]
     username: String,
     #[serde(default)]
     password: String,
@@ -72,11 +70,8 @@ pub struct DathostConfig {
 }
 
 impl DathostConfig {
-    /// Returns true unless explicitly disabled or missing required credentials.
+    /// Returns true if all required credentials are set.
     pub fn is_enabled(&self) -> bool {
-        if self.enabled == Some(false) {
-            return false;
-        }
         !self.username.trim().is_empty()
             && !self.password.trim().is_empty()
             && !self.server_id.trim().is_empty()
@@ -323,25 +318,6 @@ discord:
         assert_eq!(config.discord.token, "test-token");
         assert!(config.dathost.is_none());
         assert!(config.dathost_config().is_none());
-    }
-
-    #[test]
-    fn config_with_disabled_dathost_returns_none() {
-        let yaml = format!(
-            "{}\ndathost:\n  enabled: false\n",
-            BASE_DISCORD_YAML.trim_end()
-        );
-        let config: Config =
-            serde_yaml::from_str(&yaml).expect("config with disabled dathost should deserialize");
-        assert!(config.dathost.is_some());
-        assert!(config.dathost_config().is_none());
-
-        let yaml_with_creds = format!(
-            "{}\ndathost:\n  enabled: false\n  username: u\n  password: p\n  server_id: srv1\n",
-            BASE_DISCORD_YAML.trim_end()
-        );
-        let config_with_creds: Config = serde_yaml::from_str(&yaml_with_creds).unwrap();
-        assert!(config_with_creds.dathost_config().is_none());
     }
 
     #[test]

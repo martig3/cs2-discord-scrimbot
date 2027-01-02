@@ -59,7 +59,6 @@ mod tests {
     #[tokio::test]
     async fn client_initializes_from_dathost_config() {
         let dathost = DathostConfig {
-            enabled: Some(true),
             username: "user".to_string(),
             password: "password".to_string(),
             match_end_url: None,
